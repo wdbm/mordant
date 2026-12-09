@@ -104,6 +104,7 @@ class SaveSession:
         move_requested: bool = False,
         overwrite_requested: bool = False,
         open_parent_directory: bool = True,
+        save_exif_data: bool = True,
     ):
         self.recent_store = recent_store
         self.selected_directories = {
@@ -114,6 +115,7 @@ class SaveSession:
         self.move_requested = bool(move_requested)
         self.overwrite_requested = bool(overwrite_requested)
         self.open_parent_directory = bool(open_parent_directory)
+        self.save_exif_data = bool(save_exif_data)
 
     def set_listing_mode(self, listing_mode: str) -> bool:
         if listing_mode not in {
@@ -203,6 +205,7 @@ class SaveSession:
         default_suffix: str = "",
         move_requested: bool | None = None,
         overwrite_requested: bool | None = None,
+        save_exif_data: bool | None = None,
     ) -> TransferRequest:
         return TransferRequest(
             source_path=Path(source_path),
@@ -217,5 +220,10 @@ class SaveSession:
                 self.overwrite_requested
                 if overwrite_requested is None
                 else bool(overwrite_requested)
+            ),
+            save_exif_data=(
+                self.save_exif_data
+                if save_exif_data is None
+                else bool(save_exif_data)
             ),
         )

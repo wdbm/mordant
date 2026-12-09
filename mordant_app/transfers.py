@@ -16,6 +16,8 @@ import shutil
 import tempfile
 from typing import TYPE_CHECKING
 
+from .metadata import exif_removal_supported, remove_exif_metadata
+
 if TYPE_CHECKING:
     from .recent_directories import RecentDirectoryStore
 
@@ -29,6 +31,7 @@ class TransferRequest:
     name: str
     move_requested: bool = False
     overwrite_requested: bool = False
+    save_exif_data: bool = True
 
 
 @dataclass(frozen=True)
@@ -235,6 +238,10 @@ class TransferManager:
             return TransferResult([], [(request.name, "Expected a filename, not a path.")])
         record = _UndoRecord()
         saved, errors = [], []
+        remove_exif_requested = (
+            not request.save_exif_data
+            and exif_removal_supported(source)
+        )
         directories = dict.fromkeys(Path(d).resolve() for d in request.destination_directories)
         for directory in directories:
             try:
@@ -245,6 +252,8 @@ class TransferManager:
                 record.remember(destination)
                 try:
                     shutil.copy2(source, destination)
+                    if remove_exif_requested:
+                        remove_exif_metadata(destination)
                 except Exception:
                     entry = record.entries[-1]
                     if entry.backup_path is None:

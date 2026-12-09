@@ -28,7 +28,7 @@ from .media import (
     FILTERS, IMAGE_SUFFIXES, VIDEO_SUFFIXES, MediaLibrary,
     image_prefetch_candidates, media_kind,
 )
-from .save_dialogue import SaveDialogue
+from .save_dialogue import SaveDialogue, SaveDialogueState
 from .transfers import format_transfer_status
 from .video import VideoView
 from .video_trim import (
@@ -135,6 +135,7 @@ class MordantWindow(Gtk.ApplicationWindow):
         self._configuration_window = None
         self._image_information_window = None
         self._clipboard_provider = None
+        self.save_dialogue_state = SaveDialogueState()
         self.crop_aspect = (3, 2)
         self._crop_temporary_directory = None
         self._crop_transfer_active = False
@@ -1111,11 +1112,25 @@ class MordantWindow(Gtk.ApplicationWindow):
     def manager(self):
         return self.configuration.manager
 
-    def open_configuration_dialogue(self):
-        if self.busy or self._dialogue is not None:
+    def open_configuration_dialogue(self, parent=None):
+        parent = self if parent is None else parent
+        save_dialogue_requested = parent is self._dialogue and self._dialogue is not None
+        if self.busy or (self._dialogue is not None and not save_dialogue_requested):
             return None
+        if (
+            self._configuration_window is not None
+            and self._configuration_window.get_transient_for() is not parent
+        ):
+            self._configuration_window.destroy()
+            self._configuration_window = None
         if self._configuration_window is None:
-            dialogue = ConfigurationDialogue(self, self.configuration, self.switch_configuration)
+            on_select = (
+                lambda directory: self.switch_configuration(
+                    directory,
+                    refresh_save_dialogue=True,
+                )
+            ) if save_dialogue_requested else self.switch_configuration
+            dialogue = ConfigurationDialogue(parent, self.configuration, on_select)
             dialogue.connect("close-request", lambda *_: self._configuration_window_closed(dialogue))
             dialogue.connect("unrealize", lambda *_: self._configuration_window_closed(dialogue))
             self._configuration_window = dialogue
@@ -1127,19 +1142,34 @@ class MordantWindow(Gtk.ApplicationWindow):
             self._configuration_window = None
         return False
 
-    def switch_configuration(self, directory):
-        if self.busy or self._dialogue is not None:
+    def open_save_configuration_dialogue(self):
+        if self._dialogue is None:
+            return None
+        return self.open_configuration_dialogue(self._dialogue)
+
+    def switch_configuration(self, directory, *, refresh_save_dialogue=False):
+        if self.busy or (self._dialogue is not None and not refresh_save_dialogue):
             return False
         try:
             directory = self.configuration.switch(directory)
         except (OSError, TypeError, ValueError) as error:
-            self.show_error(f"Could not use configuration directory: {error}")
+            message = f"Could not use configuration directory: {error}"
+            if refresh_save_dialogue and self._dialogue is not None:
+                self._dialogue.show_configuration_error(message)
+            else:
+                self.show_error(message)
             return False
         self.configuration_button.set_tooltip_text(
             f"Choose configuration directory\nCurrent: {directory}"
         )
         if self._configuration_window is not None:
             self._configuration_window.destroy()
+        if refresh_save_dialogue and self._dialogue is not None:
+            self._dialogue.refresh_configuration(
+                self.session,
+                self.manager,
+                directory,
+            )
         self._update_ui()
         self.show_message(f"Configuration changed to {directory}")
         return True
@@ -1178,9 +1208,12 @@ class MordantWindow(Gtk.ApplicationWindow):
             source_path,
             on_save or self.perform_transfer,
             self.after_undo,
+            self.open_save_configuration_dialogue,
             suggested_filename=suggested_filename,
             allow_move=allow_move,
             browse_initial_directory=browse_initial_directory,
+            configuration_directory=self.configuration.directory,
+            dialogue_state=self.save_dialogue_state,
         )
         self._dialogue = dialogue
         dialogue.connect("close-request", lambda *_: self._dialogue_closed(dialogue))

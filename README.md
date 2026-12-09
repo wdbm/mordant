@@ -113,6 +113,10 @@ Directories can be displayed listed alphabetically by final directory name, alph
 
 The numbered shortcuts select according to the current directory ordering displayed and `0` selects the tenth directory displayed. While searching, the numbered correspond to the filtered results.
 
+`Timestamp basename` replaces the displayed filename basename with the current UTC minute in `YYYY-MM-DDTHHMMZ` form. `UUID4T8 basename` replaces the basename with a lowercase UUID4T8, and `Prepend UUID4T8` adds one before the displayed basename. The filename suffix is preserved by all three actions.
+
+`Save EXIF data` is selected by default for supported images. Clear it to remove the EXIF metadata from saved files while retaining other metadata groups. The source file remains unchanged for copy operations, and ExifTool is required when EXIF data are removed.
+
 ## Configuration directories
 
 The default configuration is at `~/.config/mordant` (`"${XDG_CONFIG_HOME}"/mordant`). A new configuration starts with no saved destinations while existing configurations define their own `recent_directories.json`. A configuration can be selected from the command line:

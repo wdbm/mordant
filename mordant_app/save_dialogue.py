@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import gi
@@ -15,6 +16,13 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, Gtk, Pango
 
 from .clear_recents_dialogue import ClearRecentsDialogue
+from .filename_identifiers import (
+    generate_utc_timestamp,
+    generate_uuid4t8,
+    prepend_filename_basename,
+    replace_filename_basename,
+)
+from .metadata import exif_removal_supported, exiftool_path
 from .recent_directories import (
     RECENT_DIRECTORY_KEYS,
     RECENT_DIRECTORY_LISTING_MODE_ALPHABETICAL_NAME,
@@ -26,6 +34,12 @@ from .transfers import TransferManager, TransferRequest
 from .undo_dialogue import UndoDialogue
 
 DEFAULT_GRID_COLUMNS = 5
+
+
+@dataclass
+class SaveDialogueState:
+    full_path_list: bool = False
+    display_parent_directory: bool = False
 
 
 class SaveDialogue(Gtk.Window):
@@ -45,24 +59,31 @@ class SaveDialogue(Gtk.Window):
         source_path: Path | None,
         on_save: Callable[[TransferRequest], object],
         on_undo: Callable[[Path | None], object],
+        on_configure: Callable[[], object] | None = None,
         *,
         suggested_filename: str | None = None,
         allow_move: bool = True,
         browse_initial_directory: Path | None = None,
+        configuration_directory: Path | None = None,
+        dialogue_state: SaveDialogueState | None = None,
     ):
         super().__init__(title="Save to directories", transient_for=parent, modal=True)
         self.set_destroy_with_parent(True)
-        self.set_default_size(1180, 820)
+        self.set_default_size(1180, 980)
         self.set_resizable(True)
         self.session = session
         self.manager = manager
         self.source_path = Path(source_path).resolve() if source_path is not None else None
         self.on_save = on_save
         self.on_undo = on_undo
+        self.on_configure = on_configure
         self.suggested_filename = suggested_filename
         self.allow_move = allow_move
+        self.configuration_directory = configuration_directory
+        self.dialogue_state = dialogue_state or SaveDialogueState()
         self.recent_buttons: dict[str, Gtk.ToggleButton] = {}
-        self.list_view = False
+        self.list_view = self.dialogue_state.full_path_list
+        self.display_parent_directory = self.dialogue_state.display_parent_directory
         self._browse_chooser = None
         self._clear_recents_window = None
         self._directory_popover = None
@@ -140,10 +161,23 @@ class SaveDialogue(Gtk.Window):
             button.set_active(self.session.listing_mode == mode)
             button.connect("toggled", self._set_listing_mode, mode)
             listing_options.append(button)
-        list_button = Gtk.CheckButton(label="Full-path list")
-        list_button.set_tooltip_text("Show one recent directory per row with its full path")
-        list_button.connect("toggled", self._change_view)
-        listing_options.append(list_button)
+        self.full_path_list_button = Gtk.CheckButton(label="Full-path list")
+        self.full_path_list_button.set_tooltip_text(
+            "Show one recent directory per row with its full path"
+        )
+        self.full_path_list_button.set_active(self.list_view)
+        self.full_path_list_button.connect("toggled", self._change_view)
+        listing_options.append(self.full_path_list_button)
+        self.parent_directory_button = Gtk.CheckButton(label="Display parent directory")
+        self.parent_directory_button.set_tooltip_text(
+            "Include the parent directory name in each directory button title."
+        )
+        self.parent_directory_button.set_active(self.display_parent_directory)
+        self.parent_directory_button.connect(
+            "toggled",
+            self._change_parent_directory_display,
+        )
+        listing_options.append(self.parent_directory_button)
         clear_button = Gtk.Button(label="Clear recents")
         clear_button.set_tooltip_text("Clear remembered recent directories and deselect them")
         clear_button.connect("clicked", self._clear_recents)
@@ -188,6 +222,11 @@ class SaveDialogue(Gtk.Window):
                 "open_parent_directory",
                 "Start Browse in the parent of the selected directory",
             ),
+            (
+                "Save EXIF data",
+                "save_exif_data",
+                "Preserve EXIF metadata in saved image files",
+            ),
         ):
             if label == "Move" and not self.allow_move:
                 continue
@@ -197,14 +236,31 @@ class SaveDialogue(Gtk.Window):
             button.connect("toggled", self._change_option, attribute)
             self.transfer_option_buttons[attribute] = button
             options.append(button)
-        browse_button = Gtk.Button(label="Browse...")
-        browse_button.set_tooltip_text("Choose and select another destination directory")
-        browse_button.connect("clicked", self._browse)
-        options.append(browse_button)
+        self._configure_exif_option()
+        self.configuration_button = Gtk.Button(label="Config...")
+        self._update_configuration_tooltip()
+        self.configuration_button.set_sensitive(self.on_configure is not None)
+        self.configuration_button.connect("clicked", self._open_configuration)
+        options.append(self.configuration_button)
+        self.browse_button = Gtk.Button(label="Browse...")
+        self.browse_button.set_tooltip_text("Choose and select another destination directory")
+        self.browse_button.connect("clicked", self._browse)
+        options.append(self.browse_button)
         deselect_button = Gtk.Button(label="Deselect")
         deselect_button.set_tooltip_text("Deselect all destination directories")
         deselect_button.connect("clicked", self._deselect_directories)
         options.append(deselect_button)
+
+    def _configure_exif_option(self):
+        button = self.transfer_option_buttons["save_exif_data"]
+        if not exif_removal_supported(self.source_path):
+            button.set_sensitive(False)
+            button.set_tooltip_text("EXIF data are not applicable to this media file")
+        elif exiftool_path() is None:
+            self.session.save_exif_data = True
+            button.set_active(True)
+            button.set_sensitive(False)
+            button.set_tooltip_text("ExifTool is required to remove EXIF data")
 
     def _build_actions(self, outer):
         self.message_label = Gtk.Label(xalign=0)
@@ -216,6 +272,33 @@ class SaveDialogue(Gtk.Window):
 
         actions = Gtk.Box(spacing=8)
         outer.append(actions)
+        self.timestamp_basename_button = Gtk.Button(label="Timestamp basename")
+        self.timestamp_basename_button.set_tooltip_text(
+            "Replace the filename basename with the current UTC timestamp"
+        )
+        self.timestamp_basename_button.connect(
+            "clicked",
+            self._replace_filename_basename_with_timestamp,
+        )
+        actions.append(self.timestamp_basename_button)
+        self.uuid4t8_basename_button = Gtk.Button(label="UUID4T8 basename")
+        self.uuid4t8_basename_button.set_tooltip_text(
+            "Replace the filename basename with a lowercase UUID4T8"
+        )
+        self.uuid4t8_basename_button.connect(
+            "clicked",
+            self._replace_filename_basename,
+        )
+        actions.append(self.uuid4t8_basename_button)
+        self.prepend_uuid4t8_button = Gtk.Button(label="Prepend UUID4T8")
+        self.prepend_uuid4t8_button.set_tooltip_text(
+            "Prepend a lowercase UUID4T8 to the filename basename"
+        )
+        self.prepend_uuid4t8_button.connect(
+            "clicked",
+            self._prepend_filename_basename,
+        )
+        actions.append(self.prepend_uuid4t8_button)
         self.undo_button = Gtk.Button(label="Undo")
         self.undo_button.set_tooltip_text("Review and undo the latest operation")
         self.undo_button.connect("clicked", self.request_undo)
@@ -262,6 +345,43 @@ class SaveDialogue(Gtk.Window):
         self.message_label.set_text(message)
         self.message_label.set_visible(bool(message))
 
+    def _update_configuration_tooltip(self):
+        tooltip = "Choose configuration directory"
+        if self.configuration_directory is not None:
+            tooltip += f"\nCurrent: {self.configuration_directory}"
+        self.configuration_button.set_tooltip_text(tooltip)
+
+    def _open_configuration(self, *_args):
+        if self.on_configure is not None:
+            self.on_configure()
+
+    def refresh_configuration(
+        self,
+        session: SaveSession,
+        manager: TransferManager,
+        configuration_directory: Path,
+    ) -> None:
+        """
+        Refresh destination state after a configuration selection.
+        """
+        self.session = session
+        self.manager = manager
+        self.configuration_directory = Path(configuration_directory)
+        self._update_configuration_tooltip()
+        for mode, button in self.listing_buttons.items():
+            button.set_active(mode == self.session.listing_mode)
+        for attribute, button in self.transfer_option_buttons.items():
+            button.set_active(getattr(self.session, attribute))
+        self._render_recent_buttons()
+        self._refresh_selection_ui()
+        self._set_message(f"Configuration changed to {self.configuration_directory}")
+
+    def show_configuration_error(self, message: str) -> None:
+        """
+        Display a configuration-selection failure without closing the dialogue.
+        """
+        self._set_message(message)
+
     def _focus_is_text_input(self):
         # Gtk.Entry delegates keyboard focus to an internal Gtk.Text widget.
         focus = self.get_focus()
@@ -274,6 +394,32 @@ class SaveDialogue(Gtk.Window):
     def _set_listing_mode(self, button, mode):
         if button.get_active() and self.session.set_listing_mode(mode):
             self._render_recent_buttons()
+
+    def _replace_filename_basename_with_timestamp(self, *_args):
+        filename = replace_filename_basename(
+            self.filename_entry.get_text(),
+            generate_utc_timestamp(),
+        )
+        self._set_filename_entry(filename)
+
+    def _replace_filename_basename(self, *_args):
+        filename = replace_filename_basename(
+            self.filename_entry.get_text(),
+            generate_uuid4t8(),
+        )
+        self._set_filename_entry(filename)
+
+    def _prepend_filename_basename(self, *_args):
+        filename = prepend_filename_basename(
+            self.filename_entry.get_text(),
+            generate_uuid4t8(),
+        )
+        self._set_filename_entry(filename)
+
+    def _set_filename_entry(self, filename):
+        self.filename_entry.set_text(filename)
+        self.filename_entry.set_position(-1)
+        self.filename_entry.grab_focus()
 
     def _change_option(self, button, attribute):
         setattr(self.session, attribute, button.get_active())
@@ -317,7 +463,12 @@ class SaveDialogue(Gtk.Window):
             path = str(directory)
             prefix = f"[{RECENT_DIRECTORY_KEYS[position]}] " if position < 10 else ""
             content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-            title = Gtk.Label(label=f"{prefix}{directory.name or path}", xalign=0)
+            directory_title = directory.name or path
+            if self.display_parent_directory and directory.name:
+                directory_title = str(
+                    Path(directory.parent.name or directory.anchor) / directory.name
+                )
+            title = Gtk.Label(label=f"{prefix}{directory_title}", xalign=0)
             title.set_ellipsize(Pango.EllipsizeMode.END)
             title.set_width_chars(1)
             title.set_max_width_chars(20)
@@ -354,6 +505,12 @@ class SaveDialogue(Gtk.Window):
 
     def _change_view(self, button):
         self.list_view = button.get_active()
+        self.dialogue_state.full_path_list = self.list_view
+        self._render_recent_buttons()
+
+    def _change_parent_directory_display(self, button):
+        self.display_parent_directory = button.get_active()
+        self.dialogue_state.display_parent_directory = self.display_parent_directory
         self._render_recent_buttons()
 
     def _search_changed(self, *_args):

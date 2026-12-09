@@ -19,6 +19,7 @@ from PIL import Image
 
 
 WRITABLE_METADATA_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+EXIF_METADATA_SUFFIXES = WRITABLE_METADATA_SUFFIXES | {".tif", ".tiff"}
 EDITABLE_METADATA_FIELDS = (
     ("title", "Title", "XMP-dc:Title"),
     ("description", "Description", "XMP-dc:Description"),
@@ -118,6 +119,13 @@ class ImageInformation:
 
 def exiftool_path() -> str | None:
     return shutil.which("exiftool")
+
+
+def exif_removal_supported(path: str | Path | None) -> bool:
+    """
+    Return whether the media suffix supports EXIF removal.
+    """
+    return bool(path and Path(path).suffix.lower() in EXIF_METADATA_SUFFIXES)
 
 
 def _run_exiftool(arguments: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -396,10 +404,19 @@ def remove_metadata(path: str | Path, scope: str) -> None:
         arguments = list(PRIVATE_ARGUMENTS)
     elif scope == "all":
         arguments = ["-All=", "--ICC_Profile:All", "-TagsFromFile", "@", "-ColorSpaceTags"]
+    elif scope == "exif":
+        arguments = ["-EXIF:All="]
     else:
         raise ValueError(f"Unknown metadata-removal scope: {scope}")
     _run_exiftool(["-overwrite_original", *arguments, str(path)])
     validate_metadata_result(path)
+
+
+def remove_exif_metadata(path: str | Path) -> None:
+    """
+    Remove EXIF metadata without removing other metadata groups.
+    """
+    remove_metadata(path, "exif")
 
 
 def validate_metadata_result(path: str | Path) -> None:
