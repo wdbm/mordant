@@ -125,4 +125,4 @@ The default configuration is at `~/.config/mordant` (`"${XDG_CONFIG_HOME}"/morda
 mordant --config-directory=/path_to_configuration_for_videos
 ```
 
-The button `Config...` presents for selection up to five most recently-used configuration directories and allows the selection of another directory.
+Temporary configurations can also be used and saved via the dialogue windows.

@@ -16,6 +16,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, Gtk, Pango
 
 from .clear_recents_dialogue import ClearRecentsDialogue
+from .configuration import configuration_label
 from .filename_identifiers import (
     generate_utc_timestamp,
     generate_uuid4t8,
@@ -346,10 +347,8 @@ class SaveDialogue(Gtk.Window):
         self.message_label.set_visible(bool(message))
 
     def _update_configuration_tooltip(self):
-        tooltip = "Choose configuration directory"
-        if self.configuration_directory is not None:
-            tooltip += f"\nCurrent: {self.configuration_directory}"
-        self.configuration_button.set_tooltip_text(tooltip)
+        label = configuration_label(self.configuration_directory)
+        self.configuration_button.set_tooltip_text(f"Choose configuration\nCurrent: {label}")
 
     def _open_configuration(self, *_args):
         if self.on_configure is not None:
@@ -359,14 +358,14 @@ class SaveDialogue(Gtk.Window):
         self,
         session: SaveSession,
         manager: TransferManager,
-        configuration_directory: Path,
+        configuration_directory: Path | None,
     ) -> None:
         """
         Refresh destination state after a configuration selection.
         """
         self.session = session
         self.manager = manager
-        self.configuration_directory = Path(configuration_directory)
+        self.configuration_directory = configuration_directory
         self._update_configuration_tooltip()
         for mode, button in self.listing_buttons.items():
             button.set_active(mode == self.session.listing_mode)
@@ -374,7 +373,7 @@ class SaveDialogue(Gtk.Window):
             button.set_active(getattr(self.session, attribute))
         self._render_recent_buttons()
         self._refresh_selection_ui()
-        self._set_message(f"Configuration changed to {self.configuration_directory}")
+        self._set_message(f"Configuration changed to {configuration_label(configuration_directory)}")
 
     def show_configuration_error(self, message: str) -> None:
         """

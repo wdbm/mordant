@@ -21,8 +21,11 @@ RECENT_DIRECTORY_LISTING_MODE_MOST_RECENT = "most_recent"
 
 
 class RecentDirectoryStore:
-    def __init__(self, recents_file: str | Path, max_recents: int | None = None):
-        self.recents_file = Path(recents_file).expanduser()
+    """Keep destinations in memory when no configuration file is supplied."""
+
+    def __init__(self, recents_file: str | Path | None, max_recents: int | None = None):
+        self.recents_file = Path(recents_file).expanduser() if recents_file is not None else None
+        self._recents: list[str] = []
         if max_recents is None:
             self.max_recents = None
         else:
@@ -30,15 +33,22 @@ class RecentDirectoryStore:
             if self.max_recents < 1:
                 raise ValueError("max_recents must be a positive integer or None")
 
-    def load(self) -> list[str]:
-        data = read_json(self.recents_file, [])
+    def stored_paths(self) -> list[str]:
+        """Return the complete list, including destinations currently offline."""
+        data = self._recents if self.recents_file is None else read_json(self.recents_file, [])
         if not isinstance(data, list):
             return []
-        return [path for path in data if isinstance(path, str) and Path(path).is_dir()]
+        return [path for path in data if isinstance(path, str)]
+
+    def load(self) -> list[str]:
+        return [path for path in self.stored_paths() if Path(path).is_dir()]
 
     def save(self, recents: list[str]) -> None:
         # Limit the ordinary listing, but retain older destinations for search.
-        write_json_atomic(self.recents_file, recents)
+        if self.recents_file is None:
+            self._recents = recents.copy()
+        else:
+            write_json_atomic(self.recents_file, recents)
 
     def clear(self) -> None:
         self.save([])

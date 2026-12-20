@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 import sys
 import tempfile
@@ -17,7 +18,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from .common_directories_dialogue import CommonDirectoriesDialogue
-from .configuration import Configuration
+from .configuration import Configuration, configuration_label
 from .configuration_dialogue import ConfigurationDialogue
 from .crop import crop_image, suggested_crop_name
 from .image_information import ImageInformationWindow
@@ -167,7 +168,7 @@ class MordantWindow(Gtk.ApplicationWindow):
         self.header.pack_start(self.open_menu_button)
         self.configuration_button = self._button(
             "Config...", self.open_configuration_dialogue,
-            f"Choose configuration directory\nCurrent: {app.config_directory}",
+            f"Choose configuration\nCurrent: {configuration_label(app.config_directory)}",
         )
         self.header.pack_start(self.configuration_button)
         self.filter_widget = Gtk.DropDown.new_from_strings(FILTERS)
@@ -1124,12 +1125,7 @@ class MordantWindow(Gtk.ApplicationWindow):
             self._configuration_window.destroy()
             self._configuration_window = None
         if self._configuration_window is None:
-            on_select = (
-                lambda directory: self.switch_configuration(
-                    directory,
-                    refresh_save_dialogue=True,
-                )
-            ) if save_dialogue_requested else self.switch_configuration
+            on_select = partial(self.switch_configuration, refresh_save_dialogue=save_dialogue_requested)
             dialogue = ConfigurationDialogue(parent, self.configuration, on_select)
             dialogue.connect("close-request", lambda *_: self._configuration_window_closed(dialogue))
             dialogue.connect("unrealize", lambda *_: self._configuration_window_closed(dialogue))
@@ -1147,21 +1143,29 @@ class MordantWindow(Gtk.ApplicationWindow):
             return None
         return self.open_configuration_dialogue(self._dialogue)
 
-    def switch_configuration(self, directory, *, refresh_save_dialogue=False):
+    def switch_configuration(self, directory, *, action="select", refresh_save_dialogue=False):
         if self.busy or (self._dialogue is not None and not refresh_save_dialogue):
             return False
         try:
-            directory = self.configuration.switch(directory)
+            if directory is None:
+                self.configuration.use_temporary()
+            elif action == "create":
+                directory = self.configuration.create(directory)
+            elif action == "save":
+                directory = self.configuration.save_temporary(directory)
+            else:
+                directory = self.configuration.switch(directory)
         except (OSError, TypeError, ValueError) as error:
-            message = f"Could not use configuration directory: {error}"
+            message = f"Could not {action} configuration: {error}"
+            if self._configuration_window is not None:
+                self._configuration_window.show_error(message)
             if refresh_save_dialogue and self._dialogue is not None:
                 self._dialogue.show_configuration_error(message)
             else:
                 self.show_error(message)
             return False
-        self.configuration_button.set_tooltip_text(
-            f"Choose configuration directory\nCurrent: {directory}"
-        )
+        label = configuration_label(directory)
+        self.configuration_button.set_tooltip_text(f"Choose configuration\nCurrent: {label}")
         if self._configuration_window is not None:
             self._configuration_window.destroy()
         if refresh_save_dialogue and self._dialogue is not None:
@@ -1171,7 +1175,7 @@ class MordantWindow(Gtk.ApplicationWindow):
                 directory,
             )
         self._update_ui()
-        self.show_message(f"Configuration changed to {directory}")
+        self.show_message(f"Configuration changed to {label}")
         return True
 
     def _drop_files(self, target, value, x, y):

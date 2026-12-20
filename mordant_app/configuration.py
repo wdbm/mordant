@@ -1,5 +1,5 @@
 """
-Mordant recent configuration directory persistence
+Mordant configurations and configuration directory history
 
 Copyright (C) 2026 William Breaden Madden
 SPDX-License-Identifier: GPL-3.0-or-later
@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -16,6 +17,11 @@ from .transfers import TransferManager
 
 
 MAX_RECENT_CONFIGURATIONS = 5
+RECENTS_FILENAME = "recent_directories.json"
+
+
+def configuration_label(directory: Path | None) -> str:
+    return str(directory) if directory is not None else "Temporary (this session only)"
 
 
 def default_configuration_directory() -> Path:
@@ -42,6 +48,7 @@ class Configuration:
         self.directory = None
         self.store = None
         self.session = None
+        self._temporary_session = None
         self.manager = TransferManager()
         self.history_error = None
         if directory is None:
@@ -50,6 +57,52 @@ class Configuration:
         else:
             target = Path(directory).expanduser().resolve()
         self.switch(target, require_history=False)
+
+    def create(self, directory: str | Path) -> Path:
+        """Initialise a new configuration without replacing existing destinations."""
+        target = self._create_directory(directory, [])
+        self._activate_directory(target)
+        return target
+
+    def save_temporary(self, directory: str | Path) -> Path:
+        """Keep the active session and redirect future changes to the new directory."""
+        if self._temporary_session is None or self.session is not self._temporary_session:
+            raise ValueError("No temporary configuration is active.")
+        target = self._create_directory(directory, self.store.stored_paths())
+        self.session.recent_store = RecentDirectoryStore(
+            target / RECENTS_FILENAME, max_recents=self.max_recents,
+        )
+        self._temporary_session = None
+        self._activate(target, self.session)
+        return target
+
+    def _create_directory(self, directory: str | Path, destinations: list[str]) -> Path:
+        target = Path(directory).expanduser().resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        recents_file = target / RECENTS_FILENAME
+        try:
+            descriptor = os.open(recents_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as error:
+            raise FileExistsError(
+                f"{target} already contains {RECENTS_FILENAME}. "
+                "Use “Select another...” to open it or choose a different directory."
+            ) from error
+
+        created = None
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                created = os.fstat(stream.fileno())
+                json.dump(destinations, stream, indent=2)
+                stream.write("\n")
+            self.history.remember(target)
+        except OSError:
+            # A concurrent save may already have replaced the file we created.
+            if created and recents_file.exists() and os.path.samestat(created, recents_file.stat()):
+                recents_file.unlink(missing_ok=True)
+            raise
+
+        self.history_error = None
+        return target
 
     def switch(self, directory: str | Path, *, require_history: bool = True) -> Path:
         target = Path(directory).expanduser().resolve()
@@ -66,16 +119,34 @@ class Configuration:
         else:
             self.history_error = None
         if target != self.directory:
-            store = RecentDirectoryStore(
-                target / "recent_directories.json",
-                max_recents=self.max_recents,
-            )
-            session = SaveSession(store)
-            self.store, self.session, self.directory = store, session, target
-            self.manager.recent_store = store
+            self._activate_directory(target)
         return target
 
+    def _activate_directory(self, directory: Path) -> None:
+        store = RecentDirectoryStore(directory / RECENTS_FILENAME, max_recents=self.max_recents)
+        self._activate(directory, SaveSession(store))
+
+    def use_temporary(self) -> None:
+        """Resume a parked temporary session, or start fresh if it is already active."""
+        if self._temporary_session is not None and self.session is self._temporary_session:
+            self._temporary_session.clear_recents()
+            self._temporary_session = None
+        if self._temporary_session is None:
+            store = RecentDirectoryStore(None, max_recents=self.max_recents)
+            self._temporary_session = SaveSession(store)
+        self.history_error = None
+        self._activate(None, self._temporary_session)
+
+    def _activate(self, directory: Path | None, session: SaveSession) -> None:
+        self.directory = directory
+        self.session = session
+        self.store = session.recent_store
+        self.manager.recent_store = self.store
+
     def close(self) -> None:
+        if self._temporary_session is not None:
+            self._temporary_session.clear_recents()
+            self._temporary_session = None
         self.manager.close()
 
 
